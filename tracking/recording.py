@@ -1,0 +1,137 @@
+"""Record raw live camera frames independently of inference."""
+import csv
+import re
+import sys
+import time
+from pathlib import Path
+from queue import Empty, Full, Queue
+from threading import Event, Thread
+from uuid import uuid4
+
+import cv2
+
+QUEUE_FRAMES = 8
+
+
+def open_recorders(stack, directory, sources):
+    directory = Path(directory).resolve()
+    directory.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    prefix = f"live_recording_{stamp}_{uuid4().hex}"
+    recorders = {}
+    for view, source in sources.items():
+        serial = re.sub(r"[^a-zA-Z0-9_-]", "_", source.serial)
+        stem = directory / f"{prefix}_{view}_{serial}"
+        try:
+            fps = source.recording_fps()
+            size = source.geometry["Width"], source.geometry["Height"]
+            recorder = LiveRecorder(stem, fps, size)
+        except (OSError, RuntimeError, cv2.error) as exc:
+            raise RuntimeError(f"Could not record {view} ({source.serial}) to {stem}.mp4: {exc}") from exc
+        stack.callback(recorder.close)
+        recorders[view] = recorder
+    return recorders
+
+
+class LiveRecorder:
+    """Encode one view with a single capture producer and a separate consumer."""
+
+    def __init__(self, stem, fps, size):
+        self.path = stem.with_suffix(".mp4")
+        self.times_path = stem.with_name(f"{stem.name}_times.csv")
+        self.fps = fps
+        self.pad_right, self.pad_bottom = size[0] % 2, size[1] % 2
+        self.frames = Queue(maxsize=QUEUE_FRAMES)
+        self.finished = Event()
+        self.failed = Event()
+        self.saved = self.offered = 0
+        self.video = self.times = None
+        self.owns_video = False
+        self.worker = Thread(target=self.write_frames, name=f"Record {stem.name}")
+        try:
+            encoded_size = size[0] + self.pad_right, size[1] + self.pad_bottom
+            self.path.touch(exist_ok=False)
+            self.owns_video = True
+            self.video = cv2.VideoWriter(str(self.path), cv2.VideoWriter_fourcc(*"mp4v"), fps, encoded_size)
+            if not self.video.isOpened():
+                raise RuntimeError("OpenCV could not open the MP4 writer.")
+            self.times = self.times_path.open("x", newline="", buffering=1)
+            self.timestamps = csv.writer(self.times)
+            self.timestamps.writerow(("frame", "time", "elapsed_s"))
+        except BaseException:
+            self.close()
+            raise
+
+    def start(self, started_at, started_epoch):
+        self.started_at = started_at
+        self.started_epoch = started_epoch
+        print(f"Recording to {self.path} ({self.fps:g} FPS)", flush=True)
+        self.worker.start()
+
+    def offer(self, frame):
+        self.offered += 1
+        if self.failed.is_set():
+            return
+        try:
+            self.frames.put_nowait(frame)
+        except Full:
+            pass  # The capture worker must stay responsive even when the encoder falls behind.
+
+    def write_frames(self):
+        try:
+            while True:
+                try:
+                    frame = self.frames.get(timeout=0.1)
+                except Empty:
+                    if self.finished.is_set() and self.frames.empty():
+                        return
+                    continue
+                image = frame.image
+                if self.pad_right or self.pad_bottom:
+                    image = cv2.copyMakeBorder(image, 0, self.pad_bottom, 0, self.pad_right, cv2.BORDER_CONSTANT)
+                self.video.write(image)
+                elapsed = frame.received_at - self.started_at
+                self.timestamps.writerow((self.saved, f"{self.started_epoch + elapsed:.9f}", f"{elapsed:.9f}"))
+                self.saved += 1
+        except Exception as exc:
+            self.report_error(exc)
+
+    def report_error(self, error):
+        self.failed.set()
+        print(f"Recording error for {self.path}: {error}", file=sys.stderr, flush=True)
+
+    def close(self):
+        self.finished.set()
+        if self.worker.ident is not None:
+            self.worker.join()
+        for resource, release in ((self.video, "release"), (self.times, "close")):
+            if resource is not None:
+                try:
+                    getattr(resource, release)()
+                except (OSError, RuntimeError, cv2.error) as exc:
+                    self.report_error(exc)
+        if self.saved == 0:
+            for path, owned in ((self.path, self.owns_video), (self.times_path, self.times is not None)):
+                if not owned:
+                    continue
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError as exc:
+                    self.report_error(exc)
+        else:
+            self.check_video()
+        if self.worker.ident is not None:
+            status = " (incomplete)" if self.failed.is_set() else ""
+            print(f"Recording {self.path.name}: {self.saved} saved, {self.offered - self.saved} dropped{status}")
+
+    def check_video(self):
+        # VideoWriter.write() can return normally even when the encoder cannot persist a frame.
+        try:
+            video = cv2.VideoCapture(str(self.path))
+            try:
+                if not video.isOpened() or video.get(cv2.CAP_PROP_FRAME_COUNT) != self.saved:
+                    self.report_error(f"Final video does not contain the expected {self.saved} frames.")
+            finally:
+                video.release()
+        except cv2.error as exc:
+            self.report_error(exc)

@@ -8,6 +8,8 @@ screenshot_*.png
 # large / generated / downloadable
 videos/
 results/
+live_recording_*.mp4
+live_recording_*_times.csv
 training/ds_*/
 /runs/
 .xanylabeling/

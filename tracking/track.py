@@ -5,6 +5,7 @@ Track people (owner / stranger), the robot with its heading, and the ball from l
     uv run python tracking/track.py videos/a1.mp4 a1 videos/b1.mp4 b1
 
 Use --video FILE [--position VIEW] per recording and --offset N to align a pair.
+Use --record [DIR] with --basler to save raw footage from each live camera.
 REALTIME below chooses between dropping frames to keep the video's pace and processing every frame.
 Keys: q or Esc quit, p pause, c continue. Positions are also written to results/<start time>_positions.csv.
 """
@@ -15,6 +16,7 @@ import signal
 import time
 from collections import deque
 from contextlib import ExitStack
+from pathlib import Path
 from threading import Event
 
 import cv2
@@ -26,6 +28,7 @@ from common import (CALIB_DIR, KPT_CONF, LEFT_ANKLE, OBJECT_MODEL_PATH, RESULTS_
 from faces import FaceEncoder, face_visible, load_owner
 from fusion import OWNER_SIM, Fusion, compatible, fuse_objects
 from orientation import HEADING_HOLD_S, blend, body_heading, degrees, floor_frame
+from recording import open_recorders
 from robot_heading import RobotHeading, floor_heading
 from room_map import RoomMap
 from live_calibration import load_live_profiles, validate_pairs
@@ -353,7 +356,7 @@ def process_frames(cameras, frames, fusion, objects, model, heading_model, encod
     return seen, links, found
 
 
-def run_tracking(stack, cameras, sources, room_m, grid_m, headless, window_s=None, shutdown=None):
+def run_tracking(stack, cameras, sources, room_m, grid_m, headless, window_s=None, shutdown=None, *, recorders=None):
     live = window_s is not None
     fusion, objects = Fusion(), {name: Track() for name in OBJECTS}
     model = object_detector()
@@ -370,17 +373,25 @@ def run_tracking(stack, cameras, sources, room_m, grid_m, headless, window_s=Non
 
     if live:
         capture = LiveFrames(sources, window_s)
-        for source in sources.values():
-            source.start()
         latency_ms = deque(maxlen=10_000)
         skew_ms = deque(maxlen=10_000)
     else:
         primary = next(iter(sources.values()))
     paused, after = False, float("-inf")
     count = 0
-    started = capture.started_at if live else time.monotonic()
+    started = capture.started_at if live else time.perf_counter()
     shown_at = {}
     try:
+        if live:
+            if recorders:
+                started_epoch = time.time() - (time.perf_counter() - started)
+                for recorder in recorders.values():
+                    recorder.start(started, started_epoch)
+            for name, source in sources.items():
+                if recorders:
+                    source.start(recorders[name].offer)
+                else:
+                    source.start()
         while shutdown is None or not shutdown.is_set():
             key = (-1 if headless else cv2.waitKey(20 if paused else 1) & 0xFF)
             if key in (27, ord("q")):
@@ -389,18 +400,18 @@ def run_tracking(stack, cameras, sources, room_m, grid_m, headless, window_s=Non
                 paused = not paused
                 if not paused:
                     if live:
-                        after = time.monotonic()
+                        after = time.perf_counter()
                     else:
                         primary.resync()
             if paused:
                 if live:
-                    capture.check_liveness(time.monotonic())
+                    capture.check_liveness(time.perf_counter())
                 continue
             if live:
                 batch = capture.next(after)
                 if not batch:
                     if not headless:
-                        now = time.monotonic() - capture.started_at
+                        now = time.perf_counter() - capture.started_at
                         show_waiting_views(cameras, shown_at, now)
                         cv2.imshow("Room", room.draw(room_marks(fusion.people.values(), objects, now)))
                     time.sleep(0.01)
@@ -422,11 +433,11 @@ def run_tracking(stack, cameras, sources, room_m, grid_m, headless, window_s=Non
             if live:
                 log.flush()
                 oldest = min(frame.received_at for frame in batch.values())
-                latency_ms.append((time.monotonic() - oldest) * 1000)
+                latency_ms.append((time.perf_counter() - oldest) * 1000)
                 if len(batch) > 1:
                     skew_ms.append((newest - oldest) * 1000)
             if not headless:
-                fps = count / max(time.monotonic() - started, 0.001)
+                fps = count / max(time.perf_counter() - started, 0.001)
                 for name in frames:
                     view = camera_view(cameras[name], seen[name], links, found[name], objects, t, fps)
                     cv2.imshow(name, view)
@@ -439,7 +450,7 @@ def run_tracking(stack, cameras, sources, room_m, grid_m, headless, window_s=Non
         if live:
             for source in sources.values():
                 source.stop.set()
-            print_live_stats(sources, capture.discarded, count, time.monotonic() - started, latency_ms, skew_ms)
+            print_live_stats(sources, capture.discarded, count, time.perf_counter() - started, latency_ms, skew_ms)
 
 
 def show_waiting_views(cameras, shown_at, t):
@@ -483,9 +494,10 @@ def main(inputs, *, headless=False, shutdown=None):
         run_tracking(stack, cameras, sources, room_m, grid_m, headless, shutdown=shutdown)
 
 
-def run_live(pairs, headless, window_s, shutdown=None):
+def run_live(pairs, headless, window_s, shutdown=None, *, record_dir=None):
     devices = pylon_devices()
-    with ExitStack() as stack:
+    # Close the camera workers before draining and finalizing their video writers.
+    with ExitStack() as recording_stack, ExitStack() as stack:
         sources = {}
         for serial, name in pairs:
             source = BaslerSource(serial, devices)
@@ -497,7 +509,8 @@ def run_live(pairs, headless, window_s, shutdown=None):
             H, directory = profiles[name]
             size = source.geometry["Width"], source.geometry["Height"]
             cameras[name] = Camera(name, room_m, size, H, directory)
-        run_tracking(stack, cameras, sources, room_m, grid_m, headless, window_s, shutdown)
+        recorders = open_recorders(recording_stack, record_dir, sources) if record_dir is not None else None
+        run_tracking(stack, cameras, sources, room_m, grid_m, headless, window_s, shutdown, recorders=recorders)
 
 
 class VideoArg(argparse.Action):
@@ -526,11 +539,15 @@ def cli(argv=None, *, shutdown=None):
     mode.add_argument("--basler", nargs=2, action="append", metavar=("SERIAL", "VIEW"), help="select a live camera, repeat for each view")
     mode.add_argument("--list-cameras", action="store_true", help="list Basler serials, models and transports")
     ap.add_argument("--sync-ms", type=float, default=100, help="live frame freshness and arrival skew limit in milliseconds (default 100)")
-    ap.add_argument("--headless", action="store_true", help="write positions without opening windows")
+    ap.add_argument("--record", nargs="?", const=Path("."), type=Path, metavar="DIR",
+                    help="record each live camera to DIR (default: working directory)")
+    ap.add_argument("--headless", action="store_true", help="run without opening tracking windows")
     a = ap.parse_args(argv)
     try:
         if a.recordings and (a.basler or a.list_cameras or a.video):
             ap.error("choose recorded input or a live camera command")
+        if a.record is not None and not a.basler:
+            ap.error("--record requires --basler")
         if a.offset is not None and not (a.video and len(a.video) == 2):
             ap.error("--offset requires two --video inputs")
         if a.list_cameras:
@@ -543,7 +560,7 @@ def cli(argv=None, *, shutdown=None):
             validate_pairs(a.basler)
             if not np.isfinite(a.sync_ms) or a.sync_ms <= 0:
                 ap.error("--sync-ms must be a positive finite number")
-            run_live(a.basler, a.headless, a.sync_ms / 1000, shutdown)
+            run_live(a.basler, a.headless, a.sync_ms / 1000, shutdown, record_dir=a.record)
         else:
             videos = a.video
             if not videos:

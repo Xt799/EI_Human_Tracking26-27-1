@@ -99,7 +99,23 @@ uv run --locked python tracking/track.py --basler FRONT_SERIAL front --basler RE
 
 Walk across the floor with your feet visible. Move the robot between marked positions and rotate it in place. Roll the ball through the overlapping views. Check the camera overlays and top-down map. People receive persistent IDs. The owner label is optional and requires prior enrollment. Cover one camera briefly and check that objects visible in the other view continue to update.
 
-Press **p** to pause, **c** to continue and **q** or **Esc** to stop. Add `--headless` for CSV-only operation and use **Ctrl+C** to finish. The tracker uses recent frames and drops older ones when inference falls behind. The default freshness and inter-camera arrival window is 100 ms. `--sync-ms` adjusts it. A disconnected camera that stops acquisition requires a restart to rejoin. If all inputs stall for five seconds the tracker exits with a diagnostic.
+Press **p** to pause tracking, **c** to continue and **q** or **Esc** to stop. Add `--headless` to run without windows and use **Ctrl+C** to finish. The tracker uses recent frames and drops older ones when inference falls behind. The default freshness and inter-camera arrival window is 100 ms. `--sync-ms` adjusts it. A disconnected camera that stops acquisition requires a restart to rejoin. If all inputs stall for five seconds the tracker exits with a diagnostic.
+
+### Record raw live video
+
+Add `--record` to save footage from every selected Basler. Without a directory argument, recording files go into the directory from which you launched the tracker. A relative directory is resolved from there and a missing directory is created.
+
+```powershell
+# Two cameras, save in the current directory
+uv run --locked python tracking/track.py --basler FRONT_SERIAL front --basler REAR_SERIAL rear --record
+
+# Two cameras, save in a directory with spaces
+uv run --locked python tracking/track.py --basler FRONT_SERIAL front --basler REAR_SERIAL rear --record "D:\Demo Recordings"
+```
+
+Each view gets a `live_recording_<timestamp>_<run-id>_<view>_<serial>.mp4` and a matching `_times.csv`. The shared run ID groups the files. The MP4 contains the camera image before lens correction or overlays. It uses the camera's reported frame rate when available and 30 FPS as a fallback. An odd image dimension is padded by one pixel for encoding. The sidecar lists the zero-based video frame index, Unix epoch receipt time (`time`), and elapsed seconds on the same clock as the live positions CSV (`elapsed_s`). Use the sidecars to align views or detect timing gaps because MP4 playback uses a constant frame rate.
+
+Recording continues while tracking is paused and works with `--headless`. Quit the tracker normally and wait for the per-camera recording summaries before opening the videos. A busy encoder can drop recording frames independently of the tracker. Compare the saved and dropped counts against the pylon and tracking statistics. If a writer fails during a run, check the diagnostic for the affected file while the other cameras continue.
 
 ## 6. Check the results
 
@@ -114,7 +130,7 @@ $rows | Where-Object kind -eq 'robot' | Select-Object -First 10 frame, t, x, y, 
 
 Look for `person`, `robot` and `ball`. Compare x/y against your floor marks. The `cameras` column lists views that contributed a floor position. Robot heading uses 0° along +x and 90° along +y. A blank angle means the tracker has no current heading estimate. If boxes look right but the floor positions are wrong, check the marked corner order, measured dimensions, serial/view pairing and lens correction.
 
-At shutdown, record fused updates/s, skipped and overwritten frames, median/p95 receipt-to-CSV latency and multi-view arrival skew. The latency clock starts when the host receives a frame. Record the GPU, camera count, resolution and synchronization setting alongside the numbers so runs are comparable.
+At shutdown, record fused updates/s, skipped and overwritten frames, median/p95 receipt-to-CSV latency and multi-view arrival skew. The latency clock starts when the host receives a frame. For a recording performance check, run the same two-camera scene for the same duration with and without `--record`, and open both MP4s after stopping. Record the GPU, camera count, resolution, synchronization setting and recording frame counts alongside the numbers so runs are comparable.
 
 ## Test without physical cameras
 
