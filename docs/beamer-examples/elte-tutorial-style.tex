@@ -1,0 +1,21 @@
+\documentclass[aspectratio=169]{beamer}
+
+% The lavender palette and top navigation of Kiss Emil's Beamer tutorial.
+\usetheme{default}
+\usecolortheme{seahorse}
+\usecolortheme{rose}
+\useinnertheme[shadow=true]{rounded}
+
+\setbeamertemplate{headline}{%
+  \leavevmode
+  \hbox{%
+    \begin{beamercolorbox}[wd=.5\paperwidth,ht=2.5ex,dp=1ex,leftskip=1em]{section in head/foot}%
+      \usebeamerfont{section in head/foot}\insertsectionhead
+    \end{beamercolorbox}%
+    \begin{beamercolorbox}[wd=.5\paperwidth,ht=2.5ex,dp=1ex,leftskip=1em,rightskip=1em]{date in head/foot}%
+      \usebeamerfont{date in head/foot}\insertshorttitle\hfill\insertframenumber\,/\,\inserttotalframenumber
+    \end{beamercolorbox}%
+  }%
+}
+
+\input{example-slides.tex}

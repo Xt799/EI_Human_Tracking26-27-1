@@ -1,0 +1,38 @@
+% Shared slide content for all three theme previews.
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+
+\title{EI Human Tracking}
+\subtitle{Two cameras, one room map}
+\author{EI Human Tracking Team}
+\institute[ELTE IK]{Eötvös Loránd University\\Faculty of Informatics}
+\date[Project presentation]{End-of-term project presentation}
+
+\begin{document}
+
+\maketitle
+
+\section{How the system works}
+\begin{frame}{From camera views to room coordinates}
+  \begin{columns}[T,onlytextwidth]
+    \column{.48\textwidth}
+    \begin{block}{Per-camera processing}
+      \begin{itemize}
+        \item Capture live Basler frames
+        \item Detect people, robot, and ball
+        \item Project detections onto the floor
+      \end{itemize}
+    \end{block}
+
+    \column{.48\textwidth}
+    \begin{exampleblock}{Shared room output}
+      \begin{itemize}
+        \item Fuse positions across cameras
+        \item Draw trajectories and headings
+        \item Log positions in metres
+      \end{itemize}
+    \end{exampleblock}
+  \end{columns}
+\end{frame}
+
+\end{document}

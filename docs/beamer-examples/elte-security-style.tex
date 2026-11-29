@@ -1,0 +1,23 @@
+\documentclass[aspectratio=169]{beamer}
+
+% Metropolis with the dark headings and colored blocks of the ELTE Security example.
+\usetheme[sectionpage=none,block=fill]{metropolis}
+\setbeamercolor{normal text}{fg=black!85}
+\setbeamercolor{frametitle}{fg=white,bg=black!88}
+\setbeamercolor{block title}{fg=white,bg=blue!15!black}
+\setbeamercolor{block body}{bg=blue!5}
+\setbeamercolor{block title example}{fg=white,bg=green!50!black}
+\setbeamercolor{block body example}{bg=green!5}
+
+\setbeamertemplate{title page}{%
+  \vfill
+  \usebeamertemplate*{title}
+  \usebeamertemplate*{subtitle}
+  \usebeamertemplate*{title separator}
+  \usebeamertemplate*{author}
+  \usebeamertemplate*{date}
+  \usebeamertemplate*{institute}
+  \vfill
+}
+
+\input{example-slides.tex}
