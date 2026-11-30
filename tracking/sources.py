@@ -127,19 +127,34 @@ class BaslerSource:
         nodes = ((name, getattr(self.camera, name, None)) for name in names)
         return {name: node.Value for name, node in nodes if node is not None and self.genicam.IsReadable(node)}
 
-    def start(self):
+    def recording_fps(self):
+        """Read the current camera rate without changing acquisition settings."""
+        enabled = getattr(self.camera, "AcquisitionFrameRateEnable", None)
+        configured = enabled is not None and self.genicam.IsReadable(enabled) and enabled.Value
+        names = ("ResultingFrameRate", "ResultingFrameRateAbs")
+        if configured:
+            names += ("AcquisitionFrameRate", "AcquisitionFrameRateAbs")
+        for name in names:
+            node = getattr(self.camera, name, None)
+            if node is not None and self.genicam.IsReadable(node):
+                fps = float(node.Value)
+                if math.isfinite(fps) and fps > 0:
+                    return fps
+        return 30.0
+
+    def start(self, on_frame=None):
         try:
             self.camera.StartGrabbing(self.pylon.GrabStrategy_LatestImageOnly)
         except self.genicam.GenericException as exc:
             raise RuntimeError(f"Could not start capture on Basler {self.serial}: {exc}") from exc
-        self.worker = Thread(target=self.capture, name=f"Basler {self.serial}")
+        self.worker = Thread(target=self.capture, args=(on_frame,), name=f"Basler {self.serial}")
         self.worker.start()
 
-    def capture(self):
+    def capture(self, on_frame=None):
         try:
             while not self.stop.is_set() and self.camera.IsGrabbing():
                 grab = self.camera.RetrieveResult(GRAB_TIMEOUT_MS, self.pylon.TimeoutHandling_Return)
-                received_at = time.monotonic()
+                received_at = time.perf_counter()
                 if not grab or not grab.IsValid():
                     continue
                 try:
@@ -155,11 +170,16 @@ class BaslerSource:
                     grab.Release()
                 if image.shape[:2] != (self.geometry["Height"], self.geometry["Width"]):
                     raise RuntimeError(f"Capture dimensions changed to {image.shape[1]}x{image.shape[0]}. Recalibrate.")
+                frame = CapturedFrame(image, received_at)
                 with self.lock:
+                    if self.stop.is_set():
+                        break
                     self.received += 1
                     self.overwritten += self.latest is not None
-                    self.latest = CapturedFrame(image, received_at)
+                    self.latest = frame
                     self.last_received = received_at
+                if on_frame is not None:
+                    on_frame(frame)
             if not self.stop.is_set():
                 raise RuntimeError("Camera stopped grabbing.")
         except Exception as exc:
@@ -187,7 +207,7 @@ class BaslerSource:
 class LiveFrames:
     """Consume one synchronized batch of recent observations per tracking update."""
 
-    def __init__(self, sources, window_s, clock=time.monotonic, timeout_s=LIVE_TIMEOUT_S):
+    def __init__(self, sources, window_s, clock=time.perf_counter, timeout_s=LIVE_TIMEOUT_S):
         self.sources = sources
         self.window_s = window_s
         self.clock = clock

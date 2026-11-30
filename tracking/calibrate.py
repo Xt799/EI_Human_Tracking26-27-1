@@ -90,14 +90,14 @@ def pick_live_frame(source, name):
     cv2.namedWindow(win, cv2.WINDOW_AUTOSIZE)
     try:
         source.start()
-        started = time.monotonic()
+        started = time.perf_counter()
         frame = None
         while True:
             latest = source.take_latest()
             if latest is not None:
                 frame = latest.image
                 cv2.imshow(win, cv2.resize(frame, None, fx=DISPLAY_SCALE, fy=DISPLAY_SCALE))
-            if source.error or time.monotonic() - (source.last_received or started) >= LIVE_TIMEOUT_S:
+            if source.error or time.perf_counter() - (source.last_received or started) >= LIVE_TIMEOUT_S:
                 raise RuntimeError(f"{name} ({source.serial}): {source.error or 'no live frames'}")
             key = cv2.waitKey(20) & 0xFF
             if key in ENTER and frame is not None:
