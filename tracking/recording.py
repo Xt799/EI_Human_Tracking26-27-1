@@ -1,4 +1,5 @@
-"""Record raw live camera frames independently of inference."""
+"""Record raw live camera frames independently of inference. Frames are placed on the video's timeline by their arrival time,
+so the file plays at real speed whatever rate the camera actually delivers."""
 import csv
 import re
 import sys
@@ -11,6 +12,9 @@ from uuid import uuid4
 import cv2
 
 QUEUE_FRAMES = 8
+RECORD_FPS = 25.0    # frame rate of the video files (lower if the camera reports a lower rate); the camera's maximum overstates
+                     # what reaches the computer (157.9 reported, about 25 delivered over USB with two cameras)
+MAX_AHEAD_S = 0.2    # frames arriving faster than RECORD_FPS are written until the video runs this far ahead of real time
 
 
 def open_recorders(stack, directory, sources):
@@ -23,7 +27,7 @@ def open_recorders(stack, directory, sources):
         serial = re.sub(r"[^a-zA-Z0-9_-]", "_", source.serial)
         stem = directory / f"{prefix}_{view}_{serial}"
         try:
-            fps = source.recording_fps()
+            fps = min(source.recording_fps(), RECORD_FPS)
             size = source.geometry["Width"], source.geometry["Height"]
             recorder = LiveRecorder(stem, fps, size)
         except (OSError, RuntimeError, cv2.error) as exc:
@@ -44,7 +48,9 @@ class LiveRecorder:
         self.frames = Queue(maxsize=QUEUE_FRAMES)
         self.finished = Event()
         self.failed = Event()
-        self.saved = self.offered = 0
+        self.saved = self.offered = 0        # saved: video frames written, repeats included
+        self.taken = self.repeated = 0       # camera frames written, and video frames that repeat the previous one
+        self.last = None                     # (image, time, elapsed) of the last camera frame written
         self.video = self.times = None
         self.owns_video = False
         self.worker = Thread(target=self.write_frames, name=f"Record {stem.name}")
@@ -86,15 +92,26 @@ class LiveRecorder:
                     if self.finished.is_set() and self.frames.empty():
                         return
                     continue
+                elapsed = frame.received_at - self.started_at
+                if self.saved / self.fps - elapsed > MAX_AHEAD_S:
+                    continue                 # faster than the file's rate: skip, or the video would play slower than real time
+                while self.last is not None and elapsed - self.saved / self.fps > 1 / self.fps:
+                    self.write(*self.last)   # slower than the file's rate: show the previous frame again, as a live screen would
+                    self.repeated += 1
                 image = frame.image
                 if self.pad_right or self.pad_bottom:
                     image = cv2.copyMakeBorder(image, 0, self.pad_bottom, 0, self.pad_right, cv2.BORDER_CONSTANT)
-                self.video.write(image)
-                elapsed = frame.received_at - self.started_at
-                self.timestamps.writerow((self.saved, f"{self.started_epoch + elapsed:.9f}", f"{elapsed:.9f}"))
-                self.saved += 1
+                self.last = image, self.started_epoch + elapsed, elapsed
+                self.write(*self.last)
+                self.taken += 1
         except Exception as exc:
             self.report_error(exc)
+
+    def write(self, image, epoch_s, elapsed_s):
+        """One video frame and its row in the times file: the wall-clock moment the camera frame it shows arrived."""
+        self.video.write(image)
+        self.timestamps.writerow((self.saved, f"{epoch_s:.9f}", f"{elapsed_s:.9f}"))
+        self.saved += 1
 
     def report_error(self, error):
         self.failed.set()
@@ -122,7 +139,8 @@ class LiveRecorder:
             self.check_video()
         if self.worker.ident is not None:
             status = " (incomplete)" if self.failed.is_set() else ""
-            print(f"Recording {self.path.name}: {self.saved} saved, {self.offered - self.saved} dropped{status}")
+            repeated = f", {self.repeated} repeated to keep real time" if self.repeated else ""
+            print(f"Recording {self.path.name}: {self.taken} saved, {self.offered - self.taken} dropped{status}{repeated}")
 
     def check_video(self):
         # VideoWriter.write() can return normally even when the encoder cannot persist a frame.
