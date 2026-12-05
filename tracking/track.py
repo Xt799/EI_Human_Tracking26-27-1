@@ -35,7 +35,7 @@ from live_calibration import load_live_profiles, validate_pairs
 from sources import BaslerSource, LiveFrames, VideoSource, list_baslers, pylon_devices
 
 # ---- Settings ----
-REALTIME = True                # True: drop frames to keep the video's pace, as a live camera would; False: every frame, slower than real time
+REALTIME = False               # True: drop frames to keep the video's pace, as a live camera would; False: every frame, slower than real time
 OBJECTS = ("robot", "ball")    # classes of the object detector that we track
 OBJECT_CONF = 0.5              # minimum confidence for a robot / ball box
 OBJECT_IMGSZ = 1920            # detector input size; 2560 finds the far-away ball better but is slower

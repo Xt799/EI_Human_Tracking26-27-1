@@ -30,7 +30,7 @@ The recordings are not in git: copy them into `videos/` at the repo root. They c
 3. `track.py` runs the tracking on one or two videos, each with its camera position.
    - Two recordings must start on the same frame, or be given the `--offset` between them. The `a` videos of pairs 1–3 and 5 were re-timed so that every frame matches the same frame of their `b` partner.
    - The windows open side by side: one camera view, the room map, the other camera view.
-   - `REALTIME` at the top of the file is on: frames are dropped to keep the video's pace, as a live camera would. Switched off, every frame is processed and playback is slower than real time.
+   - `REALTIME` at the top of the file is off: every frame is processed, so playback is slower than real time, but the tracking is reliable. Switched on, frames are dropped to keep the video's pace, as a live camera would, and on our laptop the tracking becomes unreliable (see [Limitations](#limitations)).
    - Every run writes a new `results/<start time>_positions.csv` at the repo root: one row per person and per frame while their position is known, and one per object and frame while it is seen.
 
    | Column | Meaning |
@@ -144,7 +144,7 @@ forward = s · (v_y, −v_x) / |v|
 | Two people stand very close when first seen, each by a different camera | one dot for both until they move apart; the owner label can stick to the wrong one |
 | A person sits or crouches | the dot jitters or jumps by up to ~1 m |
 | A stranger's face once looks like the owner's | the stranger has the owner label until the owner's face is seen again |
-| Realtime mode (about 5 of 30 frames per second processed) | ids swap more often than when every frame is processed |
+| Live cameras, or `REALTIME` on | the tracking is unreliable on our laptop (RTX 3050 laptop GPU: about 5 frames a second with two cameras, about 2 with three). It is reliable only on hardware fast enough to process every frame, or on recordings with `REALTIME` off |
 | A camera is moved after calibration | its positions shift; it has to be calibrated again |
 
 Accuracy: about 10 cm on average (7–13 cm), measured on three taped marks in pair 5.

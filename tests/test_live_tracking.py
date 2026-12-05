@@ -604,6 +604,21 @@ class RecorderTests(unittest.TestCase):
             finally:
                 video.release()
 
+    def test_video_keeps_real_time_whether_the_camera_is_slower_or_faster(self):
+        for name, gap_s, count in (("slow", 0.12, 20), ("fast", 0.01, 200)):     # 8 fps and 100 fps against a 25 fps file
+            with self.subTest(camera=name), TemporaryDirectory() as temp, redirect_stdout(StringIO()):
+                recorder = recording.LiveRecorder(Path(temp) / name, 25.0, (160, 120))
+                recorder.start(0, 1000)
+                try:
+                    for index in range(count):
+                        recorder.offer(CapturedFrame(IMAGE, index * gap_s))
+                        time.sleep(0.002)
+                finally:
+                    recorder.close()
+                last_elapsed = recorder.last[2]
+                self.assertLessEqual(abs(recorder.saved / 25.0 - last_elapsed), recording.MAX_AHEAD_S + 1 / 25.0)
+                self.assertEqual(recorder.repeated > 0, name == "slow")
+
     def test_slow_encoder_has_bounded_queue_and_drains_on_close(self):
         writing, unblock = Event(), Event()
 
