@@ -11,6 +11,7 @@ from uuid import uuid4
 import cv2
 
 QUEUE_FRAMES = 8
+MPEG4_MAX_TIMEBASE_DENOMINATOR = 65535
 
 
 def open_recorders(stack, directory, sources):
@@ -39,7 +40,14 @@ class LiveRecorder:
     def __init__(self, stem, fps, size):
         self.path = stem.with_suffix(".mp4")
         self.times_path = stem.with_name(f"{stem.name}_times.csv")
-        self.fps = fps
+        # OpenCV expresses FPS as a decimal fraction whose numerator becomes the
+        # MPEG-4 time-base denominator. Keep as much precision as the codec allows.
+        self.fps = min(max(fps, 0.01), MPEG4_MAX_TIMEBASE_DENOMINATOR)
+        for scale in (1000, 100, 10, 1):
+            numerator = round(self.fps * scale)
+            if numerator <= MPEG4_MAX_TIMEBASE_DENOMINATOR:
+                self.fps = numerator / scale
+                break
         self.pad_right, self.pad_bottom = size[0] % 2, size[1] % 2
         self.frames = Queue(maxsize=QUEUE_FRAMES)
         self.finished = Event()
@@ -52,7 +60,7 @@ class LiveRecorder:
             encoded_size = size[0] + self.pad_right, size[1] + self.pad_bottom
             self.path.touch(exist_ok=False)
             self.owns_video = True
-            self.video = cv2.VideoWriter(str(self.path), cv2.VideoWriter_fourcc(*"mp4v"), fps, encoded_size)
+            self.video = cv2.VideoWriter(str(self.path), cv2.VideoWriter_fourcc(*"mp4v"), self.fps, encoded_size)
             if not self.video.isOpened():
                 raise RuntimeError("OpenCV could not open the MP4 writer.")
             self.times = self.times_path.open("x", newline="", buffering=1)

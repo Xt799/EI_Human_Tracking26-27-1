@@ -571,6 +571,21 @@ class BaslerEmulatorTests(unittest.TestCase):
 
 
 class RecorderTests(unittest.TestCase):
+    def test_fractional_camera_rate_writes_playable_mp4(self):
+        with TemporaryDirectory() as temp, redirect_stdout(StringIO()):
+            recorder = recording.LiveRecorder(Path(temp) / "fractional", 157.878, (160, 120))
+            recorder.start(0, 1000)
+            try:
+                recorder.offer(CapturedFrame(IMAGE, 0))
+            finally:
+                recorder.close()
+            video = cv2.VideoCapture(str(recorder.path))
+            try:
+                self.assertTrue(video.read()[0])
+                self.assertAlmostEqual(video.get(cv2.CAP_PROP_FPS), 157.88, places=2)
+            finally:
+                video.release()
+
     def test_odd_dimensions_keep_the_full_camera_image(self):
         with TemporaryDirectory() as temp, redirect_stdout(StringIO()):
             recorder = recording.LiveRecorder(Path(temp) / "odd", 24.0, (161, 121))
